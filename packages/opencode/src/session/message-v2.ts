@@ -1,21 +1,17 @@
-import { BusEvent } from "@/bus/bus-event"
-import { SessionID, MessageID, PartID } from "./schema"
-import z from "zod"
 import { NamedError } from "@opencode-ai/util/error"
 import { APICallError, convertToModelMessages, LoadAPIKeyError, type ModelMessage, type UIMessage } from "ai"
-import { LSP } from "../lsp"
-import { Snapshot } from "@/snapshot"
-import { fn } from "@/util/fn"
-import { Database, NotFoundError, and, desc, eq, inArray, lt, or } from "@/storage/db"
-import { MessageTable, PartTable, SessionTable } from "./session.sql"
-import { ProviderTransform } from "@/provider/transform"
+import type { SystemError } from "bun"
 import { STATUS_CODES } from "http"
-import { Storage } from "@/storage/storage"
-import { ProviderError } from "@/provider/error"
-import { iife } from "@/util/iife"
-import { type SystemError } from "bun"
+import z from "zod"
+import { BusEvent } from "@/bus/bus-event"
 import type { Provider } from "@/provider/provider"
-import { ModelID, ProviderID } from "@/provider/schema"
+import { ProviderTransform } from "@/provider/transform"
+import { Snapshot } from "@/snapshot"
+import { Storage } from "@/storage/storage"
+import { fn } from "@/util/fn"
+import { iife } from "@/util/iife"
+import { Identifier } from "../id/id"
+import { LSP } from "../lsp"
 
 export namespace MessageV2 {
   export function isMedia(mime: string) {
@@ -399,6 +395,7 @@ export namespace MessageV2 {
     time: z.object({
       created: z.number(),
       completed: z.number().optional(),
+      firstToken: z.number().optional(),
     }),
     error: z
       .discriminatedUnion("name", [
@@ -929,20 +926,24 @@ export namespace MessageV2 {
           },
           { cause: e },
         ).toObject()
-      case APICallError.isInstance(e):
-        const parsed = ProviderError.parseAPICallError({
-          providerID: ctx.providerID,
-          error: e,
-        })
-        if (parsed.type === "context_overflow") {
-          return new MessageV2.ContextOverflowError(
-            {
-              message: parsed.message,
-              responseBody: parsed.responseBody,
-            },
-            { cause: e },
-          ).toObject()
-        }
+      case APICallError.isInstance(e): {
+        const message = iife(() => {
+          const msg = e.message
+          if (msg === "") {
+            if (e.responseBody) return e.responseBody
+            if (e.statusCode) {
+              const err = STATUS_CODES[e.statusCode]
+              if (err) return err
+            }
+            return "Unknown error"
+          }
+          const transformed = ProviderTransform.error(ctx.providerID, e)
+          if (transformed !== msg) {
+            return transformed
+          }
+          if (!e.responseBody || (e.statusCode && msg !== STATUS_CODES[e.statusCode])) {
+            return msg
+          }
 
         return new MessageV2.APIError(
           {
@@ -955,6 +956,7 @@ export namespace MessageV2 {
           },
           { cause: e },
         ).toObject()
+      }
       case e instanceof Error:
         return new NamedError.Unknown({ message: e.toString() }, { cause: e }).toObject()
       default:
