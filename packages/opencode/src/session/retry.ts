@@ -32,28 +32,26 @@ export namespace SessionRetry {
         const retryAfterMs = headers["retry-after-ms"]
         if (retryAfterMs) {
           const parsedMs = Number.parseFloat(retryAfterMs)
-          if (!Number.isNaN(parsedMs)) {
-            return parsedMs
-          }
+          if (!Number.isNaN(parsedMs)) return parsedMs
         }
 
         const retryAfter = headers["retry-after"]
         if (retryAfter) {
           const parsedSeconds = Number.parseFloat(retryAfter)
-          if (!Number.isNaN(parsedSeconds)) {
-            // convert seconds to milliseconds
-            return Math.ceil(parsedSeconds * 1000)
-          }
-          // Try parsing as HTTP date format
+          if (!Number.isNaN(parsedSeconds)) return Math.ceil(parsedSeconds * 1000)
           const parsed = Date.parse(retryAfter) - Date.now()
-          if (!Number.isNaN(parsed) && parsed > 0) {
-            return Math.ceil(parsed)
-          }
+          if (!Number.isNaN(parsed) && parsed > 0) return Math.ceil(parsed)
         }
-
-        return RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1)
       }
+
+      const bodyDelay = parseBodyResetTime(error.data.responseBody)
+      if (bodyDelay) return bodyDelay
+
+      return Math.min(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1), RETRY_MAX_DELAY_NO_HEADERS)
     }
+
+    const bodyDelay = parseBodyResetTime(error?.data.responseBody)
+    if (bodyDelay) return bodyDelay
 
     return Math.min(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1), RETRY_MAX_DELAY_NO_HEADERS)
   }
@@ -97,5 +95,106 @@ export namespace SessionRetry {
     } catch {
       return undefined
     }
+  }
+
+  // Regex patterns for extracting reset times from response bodies
+  const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/
+  const LOCAL_DATETIME = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/
+  // JSON keys that commonly hold reset/retry times
+  const RESET_KEYS = ["reset_time", "reset_at", "retry_after", "retryAfterMs", "retry_after_ms", "x-ratelimit-reset"]
+
+  function parseBodyResetTime(body?: string): number | undefined {
+    if (!body) return undefined
+
+    // 1. Try JSON field extraction
+    const json = iife(() => {
+      try {
+        const parsed = JSON.parse(body)
+        return parsed
+      } catch {
+        return undefined
+      }
+    })
+
+    if (json && typeof json === "object") {
+      // Check known reset time keys at any depth
+      for (const key of RESET_KEYS) {
+        const val = findJsonValue(json, key)
+        if (val !== undefined) {
+          const ms = parseTimeValue(val)
+          if (ms) return ms
+        }
+      }
+
+      // If error.message contains a time string, extract it
+      const msg = json.error?.message ?? json.message
+      if (typeof msg === "string") {
+        const ms = extractTimeFromString(msg)
+        if (ms) return ms
+      }
+    }
+
+    // 2. Try regex extraction from raw body text
+    return extractTimeFromString(body)
+  }
+
+  function findJsonValue(obj: unknown, key: string): unknown {
+    if (obj === null || typeof obj !== "object") return undefined
+    if (key in (obj as Record<string, unknown>)) return (obj as Record<string, unknown>)[key]
+    for (const val of Object.values(obj as Record<string, unknown>)) {
+      if (val && typeof val === "object") {
+        const found = findJsonValue(val, key)
+        if (found !== undefined) return found
+      }
+    }
+    return undefined
+  }
+
+  function parseTimeValue(val: unknown): number | undefined {
+    if (typeof val === "number") {
+      // Heuristic: if < 1e12, treat as seconds; otherwise milliseconds
+      return val < 1e12 ? val * 1000 : val
+    }
+    if (typeof val === "string") {
+      const num = Number.parseFloat(val)
+      if (!Number.isNaN(num)) {
+        // Heuristic: if < 1e12, treat as seconds
+        return num < 1e12 ? num * 1000 : num
+      }
+      return parseTimestamp(val)
+    }
+    return undefined
+  }
+
+  function parseTimestamp(str: string): number | undefined {
+    const ms = Date.parse(str)
+    if (Number.isNaN(ms)) return undefined
+    const diff = ms - Date.now()
+    return diff > 0 ? diff : undefined
+  }
+
+  function extractTimeFromString(str: string): number | undefined {
+    // Try ISO timestamp first
+    const isoMatch = str.match(ISO_TIMESTAMP)
+    if (isoMatch) {
+      const ms = Date.parse(isoMatch[0])
+      if (!Number.isNaN(ms)) {
+        const diff = ms - Date.now()
+        if (diff > 0) return diff
+      }
+    }
+
+    // Try local datetime (YYYY-MM-DD HH:mm:ss or YYYY-MM-DDTHH:mm:ss)
+    const localMatch = str.match(LOCAL_DATETIME)
+    if (localMatch) {
+      // Treat as local time in current timezone
+      const ms = Date.parse(localMatch[0])
+      if (!Number.isNaN(ms)) {
+        const diff = ms - Date.now()
+        if (diff > 0) return diff
+      }
+    }
+
+    return undefined
   }
 }

@@ -8,11 +8,12 @@ import { ProviderID } from "../../src/provider/schema"
 
 const providerID = ProviderID.make("test")
 
-function apiError(headers?: Record<string, string>): MessageV2.APIError {
+function apiError(headers?: Record<string, string>, responseBody?: string): MessageV2.APIError {
   return new MessageV2.APIError({
     message: "boom",
     isRetryable: true,
     responseHeaders: headers,
+    responseBody,
   }).toObject() as MessageV2.APIError
 }
 
@@ -67,6 +68,40 @@ describe("session.retry.delay", () => {
 
     const longError = apiError({ "retry-after-ms": "700000" })
     expect(SessionRetry.delay(1, longError)).toBe(700000)
+  })
+
+  test("parses local datetime from body when no headers", () => {
+    const error = apiError(
+      undefined,
+      '{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-04-02 01:16:22 重置。"}}',
+    )
+    const d = SessionRetry.delay(1, error)
+    expect(d).toBeGreaterThan(0)
+    expect(d).toBeGreaterThan(SessionRetry.RETRY_INITIAL_DELAY)
+  })
+
+  test("parses ISO timestamp from body when no headers", () => {
+    const future = new Date(Date.now() + 60000).toISOString()
+    const error = apiError(undefined, JSON.stringify({ error: { message: `Rate limited. Reset at ${future}` } }))
+    const d = SessionRetry.delay(1, error)
+    expect(d).toBeGreaterThanOrEqual(55000)
+    expect(d).toBeLessThanOrEqual(65000)
+  })
+
+  test("ignores past timestamp in body", () => {
+    const past = new Date(Date.now() - 60000).toISOString()
+    const error = apiError(undefined, JSON.stringify({ error: { message: `Reset at ${past}` } }))
+    expect(SessionRetry.delay(1, error)).toBe(SessionRetry.RETRY_INITIAL_DELAY)
+  })
+
+  test("ignores body without time patterns", () => {
+    const error = apiError(undefined, '{"error":{"message":"something went wrong"}}')
+    expect(SessionRetry.delay(1, error)).toBe(SessionRetry.RETRY_INITIAL_DELAY)
+  })
+
+  test("headers take priority over body", () => {
+    const error = apiError({ "retry-after": "5" }, '{"error":{"message":"Reset at 2099-01-01T00:00:00Z"}}')
+    expect(SessionRetry.delay(1, error)).toBe(5000)
   })
 
   test("sleep caps delay to max 32-bit signed integer to avoid TimeoutOverflowWarning", async () => {

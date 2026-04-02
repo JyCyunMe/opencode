@@ -18,8 +18,9 @@ import { useLocal } from "@tui/context/local"
 import { useRoute, useRouteData } from "@tui/context/route"
 import { useSDK } from "@tui/context/sdk"
 import { useSync } from "@tui/context/sync"
-import { useTheme } from "@tui/context/theme"
+import { selectedForeground, useTheme } from "@tui/context/theme"
 import { DialogConfirm } from "@tui/ui/dialog-confirm"
+import type { DialogContext } from "@tui/ui/dialog"
 import { parsePatch } from "diff"
 import path from "path"
 import {
@@ -66,6 +67,7 @@ import { TodoItem } from "../../component/todo-item"
 import { useExit } from "../../context/exit"
 import { useKV } from "../../context/kv.tsx"
 import { usePromptRef } from "../../context/prompt"
+import { useTuiConfig } from "../../context/tui-config"
 import { useDialog } from "../../ui/dialog"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { Toast, useToast } from "../../ui/toast"
@@ -158,6 +160,9 @@ export function Session() {
   const [diffWrapMode] = kv.signal<"word" | "none">("diff_wrap_mode", "word")
   const [animationsEnabled, setAnimationsEnabled] = kv.signal("animations_enabled", true)
   const [showGenericToolOutput, setShowGenericToolOutput] = kv.signal("generic_tool_output_visibility", false)
+  const [viewCompact, setViewCompact] = createSignal(false)
+  const promptCompact = createMemo(() => viewCompact())
+  const headerCompact = createMemo(() => viewCompact())
 
   const wide = createMemo(() => dimensions().width > 120)
   const sidebarVisible = createMemo(() => {
@@ -246,10 +251,7 @@ export function Session() {
     const logo = UI.logo("  ").split(/\r?\n/)
     return exit.message.set(
       [
-        `${logo[0] ?? ""}`,
-        `${logo[1] ?? ""}`,
-        `${logo[2] ?? ""}`,
-        `${logo[3] ?? ""}`,
+        ...logo,
         ``,
         `  ${weak("Session")}${UI.Style.TEXT_NORMAL_BOLD}${title}${UI.Style.TEXT_NORMAL}`,
         `  ${weak("Continue")}${UI.Style.TEXT_NORMAL_BOLD}opencode -s ${session()?.id}${UI.Style.TEXT_NORMAL}`,
@@ -632,6 +634,34 @@ export function Session() {
       category: "Session",
       onSelect: (dialog) => {
         setShowScrollbar((prev) => !prev)
+        dialog.clear()
+      },
+    },
+    {
+      title: viewCompact() ? "Show spacious view" : "Show compact view",
+      value: "session.toggle.view",
+      category: "Session",
+      onSelect: (dialog) => {
+        setViewCompact((prev) => !prev)
+        dialog.clear()
+      },
+    },
+    {
+      title: "Toggle session scrollbar",
+      value: "session.toggle.scrollbar",
+      keybind: "scrollbar_toggle",
+      category: "Session",
+      onSelect: (dialog) => {
+        setShowScrollbar((prev) => !prev)
+        dialog.clear()
+      },
+    },
+    {
+      title: viewCompact() ? "Show spacious view" : "Show compact view",
+      value: "session.toggle.view",
+      category: "Session",
+      onSelect: (dialog) => {
+        setViewCompact((prev) => !prev)
         dialog.clear()
       },
     },
@@ -1048,7 +1078,7 @@ export function Session() {
         <box flexGrow={1} paddingBottom={1} paddingTop={1} paddingLeft={2} paddingRight={2} gap={1}>
           <Show when={session()}>
             <Show when={showHeader() && (!sidebarVisible() || !wide())}>
-              <Header />
+              <Header compact={viewCompact()} />
             </Show>
             <scrollbox
               ref={(r) => (scroll = r)}
@@ -1173,6 +1203,7 @@ export function Session() {
               </Show>
               <Prompt
                 visible={!session()?.parentID && permissions().length === 0 && questions().length === 0}
+                compact={promptCompact()}
                 ref={(r) => {
                   prompt = r
                   promptRef.set(r)
@@ -1327,6 +1358,7 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   const local = useLocal()
   const { theme } = useTheme()
   const sync = useSync()
+  const keybind = useKeybind()
   const messages = createMemo(() => sync.data.message[props.message.sessionID] ?? [])
 
   const final = createMemo(() => {
@@ -2013,10 +2045,12 @@ function Task(props: ToolProps<typeof TaskTool>) {
     if (!props.input.description) return ""
     let content = [`Task ${props.input.description}`]
 
-    if (isRunning() && tools().length > 0) {
-      // content[0] += ` · ${tools().length} toolcalls`
-      if (current()) content.push(`↳ ${Locale.titlecase(current()!.tool)} ${(current()!.state as any).title}`)
-      else content.push(`↳ ${tools().length} toolcalls`)
+    if (isRunning()) {
+      if (tools().length > 0) {
+        if (current()) content.push(`↳ ${Locale.titlecase(current()!.tool)} ${(current()!.state as any).title}`)
+        else content.push(`↳ ${tools().length} toolcalls`)
+      }
+      content.push(`└ ${tools().length} toolcalls · running`)
     }
 
     if (props.part.state.status === "completed") {

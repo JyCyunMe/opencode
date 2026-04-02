@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, Match, Show, Switch } from "solid-js"
+import { type Accessor, createMemo, createSignal, Match, Show, Switch, onMount, onCleanup } from "solid-js"
 import { useRouteData } from "@tui/context/route"
 import { useSync } from "@tui/context/sync"
 import { pipe, sumBy } from "remeda"
@@ -21,10 +21,12 @@ const Title = (props: { session: Accessor<Session> }) => {
 
 const ContextInfo = (props: { context: Accessor<string | undefined>; cost: Accessor<string> }) => {
   const { theme } = useTheme()
+  const showCost = createMemo(() => props.cost() !== "$0.00")
   return (
     <Show when={props.context()}>
       <text fg={theme.textMuted} wrapMode="none" flexShrink={0}>
-        {props.context()} ({props.cost()})
+        {props.context()}
+        <Show when={showCost()}>({props.cost()})</Show>
       </text>
     </Show>
   )
@@ -85,6 +87,30 @@ export function Header() {
   const [hover, setHover] = createSignal<"parent" | "prev" | "next" | null>(null)
   const dimensions = useTerminalDimensions()
   const narrow = createMemo(() => dimensions().width < 80)
+
+  const [showColon1, setShowColon1] = createSignal(true)
+  const [showColon2, setShowColon2] = createSignal(true)
+  const [timeStr, setTimeStr] = createSignal("")
+
+  onMount(() => {
+    const updateTime = () => {
+      const now = new Date()
+      const h = String(now.getHours()).padStart(2, "0")
+      const m = String(now.getMinutes()).padStart(2, "0")
+      const s = String(now.getSeconds()).padStart(2, "0")
+      setTimeStr(`${h}${m}${s}`)
+    }
+    updateTime()
+    const timer1 = setInterval(updateTime, 1000)
+    const timer2 = setInterval(() => {
+      setShowColon1((prev) => !prev)
+      setShowColon2((prev) => !prev)
+    }, 1000)
+    onCleanup(() => {
+      clearInterval(timer1)
+      clearInterval(timer2)
+    })
+  })
 
   return (
     <box flexShrink={0}>
@@ -163,6 +189,13 @@ export function Header() {
                 <Title session={session} />
               )}
               <ContextInfo context={context} cost={cost} />
+              <text fg={theme.textMuted}>
+                {timeStr().slice(0, 2)}
+                {showColon1() ? ":" : " "}
+                {timeStr().slice(2, 4)}
+                {showColon2() ? ":" : " "}
+                {timeStr().slice(4, 6)}
+              </text>
             </box>
           </Match>
         </Switch>
