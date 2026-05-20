@@ -121,6 +121,16 @@ export const layer = Layer.effect(
         reasoningMap: {},
       }
       let aborted = false
+      let firstOutputDeltaTimestamp: number | undefined
+      let lastOutputDeltaTimestamp: number | undefined
+
+      const markOutputDeltaTimestamp = (now: number) => {
+        if (firstOutputDeltaTimestamp === undefined) {
+          firstOutputDeltaTimestamp = now
+          ctx.assistantMessage.time.firstToken = now
+        }
+        lastOutputDeltaTimestamp = now
+      }
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
 
       const parse = (e: unknown) =>
@@ -328,6 +338,7 @@ export const layer = Layer.effect(
           case "reasoning-delta":
             // Match dev: silently drop orphan deltas (no preceding reasoning-start).
             if (!(value.id in ctx.reasoningMap)) return
+            markOutputDeltaTimestamp(Date.now())
             ctx.reasoningMap[value.id].text += value.text
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePartDelta({
@@ -639,6 +650,7 @@ export const layer = Layer.effect(
 
           case "text-delta":
             if (!ctx.currentText) return
+            markOutputDeltaTimestamp(Date.now())
             ctx.currentText.text += value.text
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             yield* session.updatePartDelta({
